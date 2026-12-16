@@ -4,6 +4,11 @@ go 1.23
 
 toolchain go1.24.9
 
+// The go 1.23 line above makes the Go 1.24 toolchain default to tlsmlkem=0, which leaves
+// TLS 1.3 key exchange on classical X25519. Turn on the hybrid post-quantum X25519MLKEM768
+// group for frps and frpc without a GODEBUG environment variable at runtime.
+godebug tlsmlkem=1
+
 require (
 	github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5
 	github.com/coreos/go-oidc/v3 v3.10.0
