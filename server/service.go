@@ -301,11 +301,8 @@ func NewService(cfg *v1.ServerConfig) (*Service, error) {
 
 		address := net.JoinHostPort(cfg.ProxyBindAddr, strconv.Itoa(cfg.VhostHTTPPort))
 		server := &http.Server{
-			Addr: address,
-			Handler: &authMiddleware{
-				next:       rp,
-				authVerify: svr.authVerifier.(*auth.JWTAuthSetterVerifier),
-			},
+			Addr:    address,
+			Handler: newAuthMiddleware(rp, svr.authVerifier),
 		}
 		var l net.Listener
 		if httpMuxOn {
@@ -678,8 +675,18 @@ func (svr *Service) RegisterVisitorConn(visitorConn net.Conn, newMsg *msg.NewVis
 }
 
 type authMiddleware struct {
+	// authVerify is nil when frps does not use JWT auth. Cookie auth for
+	// forwardHost needs the JWT secret, so those requests are rejected then.
 	authVerify *auth.JWTAuthSetterVerifier
 	next       http.Handler
+}
+
+func newAuthMiddleware(next http.Handler, verifier auth.Verifier) *authMiddleware {
+	jwtVerifier, ok := verifier.(*auth.JWTAuthSetterVerifier)
+	if !ok {
+		log.Warnf("auth method is not jwt, requests to *%s on the vhost http port will be rejected", forwardHost)
+	}
+	return &authMiddleware{next: next, authVerify: jwtVerifier}
 }
 
 const SessionErrMsgFmt = "The session is expired or invalid. Please close the current page and go to the device page to retry. (code=%d)"
@@ -697,6 +704,11 @@ type Cookie struct {
 func (m authMiddleware) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if !strings.HasSuffix(request.Host, forwardHost) {
 		m.next.ServeHTTP(writer, request)
+		return
+	}
+	if m.authVerify == nil {
+		writer.WriteHeader(http.StatusForbidden)
+		writer.Write([]byte(fmt.Sprintf(SessionErrMsgFmt, AuthFailed)))
 		return
 	}
 
