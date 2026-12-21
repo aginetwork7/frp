@@ -35,7 +35,7 @@ var _ = ginkgo.Describe("[Feature: Config]", func() {
 			`, "`", "`", framework.TCPEchoServerPort, portName)
 
 			f.SetEnvs([]string{"FRP_TOKEN=123"})
-			f.RunProcesses([]string{serverConf}, []string{clientConf})
+			f.RunProcesses(serverConf, []string{clientConf})
 
 			framework.NewRequestExpect(f).PortName(portName).Ensure()
 		})
@@ -45,9 +45,10 @@ var _ = ginkgo.Describe("[Feature: Config]", func() {
 			clientConf := consts.DefaultClientConfig
 
 			adminPort := f.AllocPort()
-
+			rangePorts := f.AllocConsecutivePorts(3)
+			singlePort := f.AllocPort()
 			localPortsRange := "13010-13012,13014"
-			remotePortsRange := "23010-23012,23014"
+			remotePortsRange := fmt.Sprintf("%d-%d,%d", rangePorts[0], rangePorts[2], singlePort)
 			escapeTemplate := func(s string) string {
 				return "{{ `" + s + "` }}"
 			}
@@ -69,7 +70,7 @@ var _ = ginkgo.Describe("[Feature: Config]", func() {
 				escapeTemplate("{{- end }}"),
 			)
 
-			f.RunProcesses([]string{serverConf}, []string{clientConf})
+			f.RunProcesses(serverConf, []string{clientConf})
 
 			client := f.APIClientForFrpc(adminPort)
 			checkProxyFn := func(name string, localPort, remotePort int) {
@@ -79,10 +80,10 @@ var _ = ginkgo.Describe("[Feature: Config]", func() {
 				framework.ExpectContainSubstring(status.LocalAddr, fmt.Sprintf(":%d", localPort))
 				framework.ExpectContainSubstring(status.RemoteAddr, fmt.Sprintf(":%d", remotePort))
 			}
-			checkProxyFn("tcp-13010", 13010, 23010)
-			checkProxyFn("tcp-13011", 13011, 23011)
-			checkProxyFn("tcp-13012", 13012, 23012)
-			checkProxyFn("tcp-13014", 13014, 23014)
+			checkProxyFn("tcp-13010", 13010, rangePorts[0])
+			checkProxyFn("tcp-13011", 13011, rangePorts[1])
+			checkProxyFn("tcp-13012", 13012, rangePorts[2])
+			checkProxyFn("tcp-13014", 13014, singlePort)
 		})
 	})
 
@@ -149,7 +150,7 @@ proxies:
   remotePort: %d
 `, port.GenName("Server"), framework.TCPEchoServerPort, remotePort)
 
-			f.RunProcesses([]string{serverConf}, []string{clientConf})
+			f.RunProcesses(serverConf, []string{clientConf})
 			framework.NewRequestExpect(f).Port(remotePort).Ensure()
 		})
 
@@ -161,7 +162,7 @@ proxies:
 "proxies": [{"name": "tcp", "type": "tcp", "localPort": {{ .%s }}, "remotePort": %d}]}`,
 				port.GenName("Server"), framework.TCPEchoServerPort, remotePort)
 
-			f.RunProcesses([]string{serverConf}, []string{clientConf})
+			f.RunProcesses(serverConf, []string{clientConf})
 			framework.NewRequestExpect(f).Port(remotePort).Ensure()
 		})
 	})

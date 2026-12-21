@@ -16,6 +16,7 @@ package proxy
 
 import (
 	"fmt"
+	"net"
 	"reflect"
 	"sync"
 
@@ -24,7 +25,7 @@ import (
 )
 
 func init() {
-	RegisterProxyFactory(reflect.TypeOf(&v1.XTCPProxyConfig{}), NewXTCPProxy)
+	RegisterProxyFactory(reflect.TypeFor[*v1.XTCPProxyConfig](), NewXTCPProxy)
 }
 
 type XTCPProxy struct {
@@ -47,6 +48,15 @@ func NewXTCPProxy(baseProxy *BaseProxy) Proxy {
 	}
 }
 
+// defaultAllowUsers returns the configured allowUsers, or the proxy owner's
+// user when the list is empty. XTCP proxies allow only the owner by default.
+func defaultAllowUsers(allowUsers []string, owner string) []string {
+	if len(allowUsers) == 0 {
+		return []string{owner}
+	}
+	return allowUsers
+}
+
 func (pxy *XTCPProxy) Run() (remoteAddr string, err error) {
 	xl := pxy.xl
 
@@ -54,11 +64,7 @@ func (pxy *XTCPProxy) Run() (remoteAddr string, err error) {
 		err = fmt.Errorf("xtcp is not supported in frps")
 		return
 	}
-	allowUsers := pxy.cfg.AllowUsers
-	// if allowUsers is empty, only allow same user from proxy
-	if len(allowUsers) == 0 {
-		allowUsers = []string{pxy.GetUserInfo().User}
-	}
+	allowUsers := defaultAllowUsers(pxy.cfg.AllowUsers, pxy.GetUserInfo().User)
 	sidCh, err := pxy.rc.NatHoleController.ListenClient(pxy.GetName(), pxy.cfg.Secretkey, allowUsers)
 	if err != nil {
 		return "", err
@@ -73,10 +79,7 @@ func (pxy *XTCPProxy) Run() (remoteAddr string, err error) {
 				if errRet != nil {
 					continue
 				}
-				m := &msg.NatHoleSid{
-					Sid: sid,
-				}
-				errRet = msg.WriteMsg(workConn, m)
+				errRet = writeNatHoleSid(workConn, pxy.wireProtocol, sid)
 				if errRet != nil {
 					xl.Warnf("write nat hole sid package error, %v", errRet)
 				}
@@ -85,6 +88,13 @@ func (pxy *XTCPProxy) Run() (remoteAddr string, err error) {
 		}
 	}()
 	return
+}
+
+func writeNatHoleSid(workConn net.Conn, wireProtocol string, sid string) error {
+	workMsgConn := msg.NewConn(workConn, msg.NewReadWriter(workConn, wireProtocol))
+	return workMsgConn.WriteMsg(&msg.NatHoleSid{
+		Sid: sid,
+	})
 }
 
 func (pxy *XTCPProxy) Close() {
