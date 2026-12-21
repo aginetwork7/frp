@@ -38,11 +38,6 @@ type Framework struct {
 	// Multiple default mock servers used for e2e testing.
 	mockServers *MockServers
 
-	// To make sure that this framework cleans up after itself, no matter what,
-	// we install a Cleanup action before each test and clear it after.  If we
-	// should abort, the AfterSuite hook should run all Cleanup actions.
-	cleanupHandle CleanupActionHandle
-
 	// beforeEachStarted indicates that BeforeEach has started
 	beforeEachStarted bool
 
@@ -87,8 +82,6 @@ func NewFramework(opt Options) *Framework {
 func (f *Framework) BeforeEach() {
 	f.beforeEachStarted = true
 
-	f.cleanupHandle = AddCleanupAction(f.AfterEach)
-
 	dir, err := os.MkdirTemp(os.TempDir(), "frp-e2e-test-*")
 	ExpectNoError(err)
 	f.TempDirectory = dir
@@ -112,8 +105,6 @@ func (f *Framework) AfterEach() {
 	if !f.beforeEachStarted {
 		return
 	}
-
-	RemoveCleanupAction(f.cleanupHandle)
 
 	// stop processor
 	for _, p := range f.serverProcesses {
@@ -234,6 +225,10 @@ func (f *Framework) PortByName(name string) int {
 	return f.usedPorts[name]
 }
 
+// AllocPort returns a free port for the current spec and releases it in AfterEach.
+// Call it from a spec or setup node, not from a Ginkgo container body: ports
+// allocated while the tree is built are released after the first spec, while
+// configs that captured them keep using the old value.
 func (f *Framework) AllocPort() int {
 	port := f.portAllocator.Get()
 	ExpectTrue(port > 0, "alloc port failed")
@@ -241,8 +236,11 @@ func (f *Framework) AllocPort() int {
 	return port
 }
 
-func (f *Framework) ReleasePort(port int) {
-	f.portAllocator.Release(port)
+func (f *Framework) AllocConsecutivePorts(count int) []int {
+	ports := f.portAllocator.GetConsecutive(count)
+	ExpectTrue(len(ports) == count, "alloc consecutive ports failed")
+	f.allocatedPorts = append(f.allocatedPorts, ports...)
+	return ports
 }
 
 func (f *Framework) RunServer(portName string, s server.Server) {
@@ -260,7 +258,7 @@ func (f *Framework) SetEnvs(envs []string) {
 
 func (f *Framework) WriteTempFile(name string, content string) string {
 	filePath := filepath.Join(f.TempDirectory, name)
-	err := os.WriteFile(filePath, []byte(content), 0o766)
+	err := os.WriteFile(filePath, []byte(content), 0o600)
 	ExpectNoError(err)
 	return filePath
 }

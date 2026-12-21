@@ -1,16 +1,26 @@
-version: 2
+version: 2.1
 jobs:
   go-version-latest:
     docker:
-    - image: cimg/go:1.22-node
+    - image: cimg/go:1.26-node
     resource_class: large
     steps:
     - checkout
-    - run: make
-    - run: make alltest
+    - run:
+        name: Test and build web assets
+        command: make web-ci
+    - run:
+        name: Check Go formatting and build binaries
+        command: |
+          set -e
+          make env fmt
+          git diff --exit-code
+          make build
+    - run:
+        name: Run all tests
+        command: make alltest
 
 workflows:
-  version: 2
   build_and_test:
     jobs:
     - go-version-latest
