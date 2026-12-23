@@ -710,3 +710,20 @@ remotePort = 6000
 	require.Equal(7000, clientCfg.ServerPort)
 	require.Len(clientCfg.Proxies, 1)
 }
+
+func TestLoadServerConfigPreferredCerts(t *testing.T) {
+	require := require.New(t)
+
+	content := `
+transport.tls.certFile = "server.crt"
+transport.tls.keyFile = "server.key"
+transport.tls.preferredCerts = [{ certFile = "mldsa.crt", keyFile = "mldsa.key" }]
+# Must stay a top-level key after the line above.
+vhostHTTPPort = 80
+`
+	svrCfg := v1.ServerConfig{}
+	require.NoError(LoadConfigure([]byte(content), &svrCfg, true))
+	require.Equal([]v1.CertKeyPair{{CertFile: "mldsa.crt", KeyFile: "mldsa.key"}}, svrCfg.Transport.TLS.PreferredCerts)
+	require.Equal("server.crt", svrCfg.Transport.TLS.CertFile)
+	require.Equal(80, svrCfg.VhostHTTPPort)
+}

@@ -47,6 +47,13 @@ transport.tls.force = false
 # transport.tls.keyFile = "server.key"
 # transport.tls.trustedCaFile = "ca.crt"
 
+# Certificates offered, in order, before transport.tls.certFile. Each one is used only by clients that
+# support its algorithm and whose server name matches it. All other clients get transport.tls.certFile and
+# transport.tls.keyFile, which are required when preferredCerts is set.
+# ML-DSA private keys must be in the seed-only format. Convert with:
+#   openssl pkey -in in.key -provparam ml-dsa.output_formats=seed-only -out out.key
+# transport.tls.preferredCerts = [{ certFile = "server-mldsa87.crt", keyFile = "server-mldsa87.key" }]
+
 # If you want to support virtual host, you must set the http port for listening (optional)
 # Note: http port and https port can be same with bindPort
 vhostHTTPPort = 80

@@ -24,6 +24,8 @@ import (
 	"math/big"
 	"os"
 	"time"
+
+	"github.com/fatedier/frp/pkg/util/log"
 )
 
 func newCustomTLSKeyPair(certfile, keyfile string) (*tls.Certificate, error) {
@@ -128,6 +130,54 @@ func NewServerTLSConfig(certPath, keyPath, caPath string) (*tls.Config, error) {
 		base.ClientCAs = pool
 	}
 
+	return base, nil
+}
+
+// CertKeyPath holds the paths of a PEM certificate chain and its private key.
+type CertKeyPath struct {
+	CertPath string
+	KeyPath  string
+}
+
+// NewServerTLSConfigWithPreferredCerts is like NewServerTLSConfig, but offers the
+// preferred certificates, in order, to clients that support them. Other clients,
+// and clients whose SNI is absent or matches no preferred certificate, get
+// certPath/keyPath.
+func NewServerTLSConfigWithPreferredCerts(
+	certPath, keyPath, caPath string,
+	preferred []CertKeyPath,
+) (*tls.Config, error) {
+	base, err := NewServerTLSConfig(certPath, keyPath, caPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(preferred) == 0 {
+		return base, nil
+	}
+
+	certs := make([]*tls.Certificate, 0, len(preferred))
+	for i, p := range preferred {
+		cert, err := newCustomTLSKeyPair(p.CertPath, p.KeyPath)
+		if err != nil {
+			return nil, fmt.Errorf("load preferred certificate %q: %w", p.CertPath, err)
+		}
+		log.Infof("tls preferred certificate %d: file %s, algorithm %s, names %v, expires %s",
+			i+1, p.CertPath, cert.Leaf.PublicKeyAlgorithm, cert.Leaf.DNSNames, cert.Leaf.NotAfter.Format(time.RFC3339))
+		certs = append(certs, cert)
+	}
+
+	// Do not put the preferred certificates in base.Certificates: when nothing
+	// matches, crypto/tls falls back to its first entry, which would hand e.g. an
+	// ML-DSA certificate to a client that cannot verify it. Returning nil here
+	// makes crypto/tls use base.Certificates, i.e. the classic certificate.
+	base.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		for _, cert := range certs {
+			if hello.SupportsCertificate(cert) == nil {
+				return cert, nil
+			}
+		}
+		return nil, nil
+	}
 	return base, nil
 }
 

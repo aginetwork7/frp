@@ -50,6 +50,7 @@ func (v *ConfigValidator) ValidateServerConfig(c *v1.ServerConfig) (Warning, err
 	if c.Transport.TLS.UseSystemCa {
 		errs = AppendError(errs, fmt.Errorf("transport.tls.useSystemCa is only supported in frpc transport.tls"))
 	}
+	errs = AppendError(errs, validatePreferredCerts(&c.Transport.TLS))
 
 	errs = AppendError(errs, ValidatePort(c.BindPort, "bindPort"))
 	errs = AppendError(errs, ValidatePort(c.KCPBindPort, "kcpBindPort"))
@@ -67,4 +68,23 @@ func (v *ConfigValidator) ValidateServerConfig(c *v1.ServerConfig) (Warning, err
 		}
 	}
 	return warnings, errs
+}
+
+func validatePreferredCerts(c *v1.TLSServerConfig) error {
+	if len(c.PreferredCerts) == 0 {
+		return nil
+	}
+
+	var errs error
+	// Without an explicit fallback, clients that cannot use a preferred
+	// certificate would get a randomly generated one.
+	if c.CertFile == "" || c.KeyFile == "" {
+		errs = AppendError(errs, fmt.Errorf("transport.tls.certFile and transport.tls.keyFile must be specified when transport.tls.preferredCerts is set"))
+	}
+	for i, p := range c.PreferredCerts {
+		if p.CertFile == "" || p.KeyFile == "" {
+			errs = AppendError(errs, fmt.Errorf("transport.tls.preferredCerts[%d]: certFile and keyFile must both be specified", i))
+		}
+	}
+	return errs
 }

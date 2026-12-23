@@ -204,6 +204,18 @@ type TLSServerConfig struct {
 	Force bool `json:"force,omitempty"`
 
 	TLSConfig
+
+	// PreferredCerts are offered, in order, before CertFile/KeyFile. Each one is
+	// used only when the client's ClientHello supports its algorithm and its name
+	// matches; every other client gets CertFile/KeyFile, which must also be set.
+	// This allows an ML-DSA certificate to be served next to a classic one.
+	PreferredCerts []CertKeyPair `json:"preferredCerts,omitempty"`
+}
+
+// CertKeyPair specifies the paths of a PEM certificate chain and its private key.
+type CertKeyPair struct {
+	CertFile string `json:"certFile"`
+	KeyFile  string `json:"keyFile"`
 }
 
 type SSHTunnelGateway struct {

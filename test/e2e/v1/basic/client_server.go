@@ -242,6 +242,56 @@ var _ = ginkgo.Describe("[Feature: Client-Server]", func() {
 		}
 	})
 
+	ginkgo.Describe("TLS with preferred certificates", func() {
+		var serverConf, classicCAPath, mldsaCrtPath string
+		ginkgo.JustBeforeEach(func() {
+			generator := &cert.SelfSignedCertGenerator{}
+			classic, err := generator.Generate("example.com")
+			framework.ExpectNoError(err)
+			mldsaCert, mldsaKey, err := cert.GenerateMLDSA("example.com")
+			framework.ExpectNoError(err)
+
+			classicCAPath = f.WriteTempFile("ca.crt", string(classic.CACert))
+			mldsaCrtPath = f.WriteTempFile("mldsa.crt", string(mldsaCert))
+			serverConf = fmt.Sprintf(`
+				transport.tls.certFile = "%s"
+				transport.tls.keyFile = "%s"
+				transport.tls.preferredCerts = [{ certFile = "%s", keyFile = "%s" }]
+			`,
+				f.WriteTempFile("server.crt", string(classic.Cert)),
+				f.WriteTempFile("server.key", string(classic.Key)),
+				mldsaCrtPath,
+				f.WriteTempFile("mldsa.key", string(mldsaKey)))
+		})
+
+		for _, protocol := range []string{"tcp", "kcp", "quic", "websocket"} {
+			// The client trusts only one of the two certificates, so logging in
+			// proves which one frps has served.
+			ginkgo.It("ML-DSA certificate: "+protocol, func() {
+				runClientServerTest(f, &generalTestConfigures{
+					server: renderBindPortConfig(protocol) + serverConf,
+					client: fmt.Sprintf(`
+						transport.protocol = "%s"
+						transport.tls.serverName = "example.com"
+						transport.tls.trustedCaFile = "%s"
+					`, protocol, mldsaCrtPath),
+				})
+			})
+
+			// localhost is only in the classic certificate.
+			ginkgo.It("fallback certificate: "+protocol, func() {
+				runClientServerTest(f, &generalTestConfigures{
+					server: renderBindPortConfig(protocol) + serverConf,
+					client: fmt.Sprintf(`
+						transport.protocol = "%s"
+						transport.tls.serverName = "localhost"
+						transport.tls.trustedCaFile = "%s"
+					`, protocol, classicCAPath),
+				})
+			})
+		}
+	})
+
 	ginkgo.Describe("TLS with custom certificate and specified server name", func() {
 		var (
 			caCrtPath                    string

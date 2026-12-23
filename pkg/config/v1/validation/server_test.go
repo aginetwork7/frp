@@ -49,3 +49,45 @@ func TestValidateServerConfigMaxPoolCount(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateServerConfigPreferredCerts(t *testing.T) {
+	pair := v1.CertKeyPair{CertFile: "mldsa.crt", KeyFile: "mldsa.key"}
+	for _, tc := range []struct {
+		name      string
+		certFile  string
+		keyFile   string
+		preferred []v1.CertKeyPair
+		wantErr   string
+	}{
+		{name: "not set"},
+		{name: "with fallback", certFile: "server.crt", keyFile: "server.key", preferred: []v1.CertKeyPair{pair}},
+		{
+			name: "no fallback", preferred: []v1.CertKeyPair{pair},
+			wantErr: "transport.tls.certFile and transport.tls.keyFile must be specified",
+		},
+		{
+			name: "fallback without key", certFile: "server.crt", preferred: []v1.CertKeyPair{pair},
+			wantErr: "transport.tls.certFile and transport.tls.keyFile must be specified",
+		},
+		{
+			name: "entry without key", certFile: "server.crt", keyFile: "server.key",
+			preferred: []v1.CertKeyPair{pair, {CertFile: "other.crt"}},
+			wantErr:   "transport.tls.preferredCerts[1]: certFile and keyFile must both be specified",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validServerConfigWithAuth(v1.AuthServerConfig{Method: v1.AuthMethodToken})
+			cfg.Transport.TLS.CertFile = tc.certFile
+			cfg.Transport.TLS.KeyFile = tc.keyFile
+			cfg.Transport.TLS.PreferredCerts = tc.preferred
+			require.NoError(t, cfg.Complete())
+
+			_, err := NewConfigValidator(nil).ValidateServerConfig(cfg)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}

@@ -51,6 +51,8 @@ linters:
     modernize:
       disable:
       - omitzero
+      - embedlit
+      - errorsastype
     unparam:
       check-exported: false
   exclusions:
