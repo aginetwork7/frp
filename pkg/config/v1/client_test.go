@@ -36,6 +36,21 @@ func TestClientConfigComplete(t *testing.T) {
 	require.NotEmpty(c.NatHoleSTUNServer)
 }
 
+// aginetwork7: heartbeats stay on with TCPMux, frps uses them to stop frpc.
+func TestClientTransportConfigHeartbeatDefaults(t *testing.T) {
+	for _, tcpMux := range []bool{true, false} {
+		c := &ClientTransportConfig{TCPMux: new(tcpMux)}
+		c.Complete()
+		require.EqualValues(t, 30, c.HeartbeatInterval)
+		require.EqualValues(t, 90, c.HeartbeatTimeout)
+	}
+
+	c := &ClientTransportConfig{HeartbeatInterval: -1, HeartbeatTimeout: -1}
+	c.Complete()
+	require.EqualValues(t, -1, c.HeartbeatInterval)
+	require.EqualValues(t, -1, c.HeartbeatTimeout)
+}
+
 func TestAuthClientConfig_Complete(t *testing.T) {
 	require := require.New(t)
 	cfg := &AuthClientConfig{}

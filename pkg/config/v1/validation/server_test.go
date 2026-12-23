@@ -91,3 +91,30 @@ func TestValidateServerConfigPreferredCerts(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateServerConfigJWTWithoutTLSWarns(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		method   v1.AuthMethod
+		force    bool
+		wantWarn bool
+	}{
+		{"jwt without tls.force", v1.AuthMethodJWT, false, true},
+		{"jwt with tls.force", v1.AuthMethodJWT, true, false},
+		{"token without tls.force", v1.AuthMethodToken, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &v1.ServerConfig{}
+			cfg.Auth.Method = tc.method
+			require.NoError(t, cfg.Complete())
+			cfg.Transport.TLS.Force = tc.force
+			warning, err := NewConfigValidator(nil).ValidateServerConfig(cfg)
+			require.NoError(t, err)
+			if tc.wantWarn {
+				require.ErrorContains(t, warning, "transport.tls.force")
+			} else {
+				require.NoError(t, warning)
+			}
+		})
+	}
+}

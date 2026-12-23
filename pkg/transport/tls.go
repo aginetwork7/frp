@@ -133,10 +133,10 @@ func NewServerTLSConfig(certPath, keyPath, caPath string) (*tls.Config, error) {
 	return base, nil
 }
 
-// CertKeyPath holds the paths of a PEM certificate chain and its private key.
-type CertKeyPath struct {
-	CertPath string
-	KeyPath  string
+// CertKeyPair holds the file paths of a PEM certificate chain and its private key.
+type CertKeyPair struct {
+	CertFile string
+	KeyFile  string
 }
 
 // NewServerTLSConfigWithPreferredCerts is like NewServerTLSConfig, but offers the
@@ -145,7 +145,7 @@ type CertKeyPath struct {
 // certPath/keyPath.
 func NewServerTLSConfigWithPreferredCerts(
 	certPath, keyPath, caPath string,
-	preferred []CertKeyPath,
+	preferred []CertKeyPair,
 ) (*tls.Config, error) {
 	base, err := NewServerTLSConfig(certPath, keyPath, caPath)
 	if err != nil {
@@ -157,12 +157,12 @@ func NewServerTLSConfigWithPreferredCerts(
 
 	certs := make([]*tls.Certificate, 0, len(preferred))
 	for i, p := range preferred {
-		cert, err := newCustomTLSKeyPair(p.CertPath, p.KeyPath)
+		cert, err := newCustomTLSKeyPair(p.CertFile, p.KeyFile)
 		if err != nil {
-			return nil, fmt.Errorf("load preferred certificate %q: %w", p.CertPath, err)
+			return nil, fmt.Errorf("load preferred certificate %q: %w", p.CertFile, err)
 		}
 		log.Infof("tls preferred certificate %d: file %s, algorithm %s, names %v, expires %s",
-			i+1, p.CertPath, cert.Leaf.PublicKeyAlgorithm, cert.Leaf.DNSNames, cert.Leaf.NotAfter.Format(time.RFC3339))
+			i+1, p.CertFile, cert.Leaf.PublicKeyAlgorithm, cert.Leaf.DNSNames, cert.Leaf.NotAfter.Format(time.RFC3339))
 		certs = append(certs, cert)
 	}
 

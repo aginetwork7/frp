@@ -51,6 +51,10 @@ func (v *ConfigValidator) ValidateServerConfig(c *v1.ServerConfig) (Warning, err
 		errs = AppendError(errs, fmt.Errorf("transport.tls.useSystemCa is only supported in frpc transport.tls"))
 	}
 	errs = AppendError(errs, validatePreferredCerts(&c.Transport.TLS))
+	if c.Auth.Method == v1.AuthMethodJWT && !c.Transport.TLS.Force {
+		warnings = AppendError(warnings, fmt.Errorf("transport.tls.force is false: with auth.method = \"jwt\", "+
+			"a client that connects without TLS sends its token, which is also the encryption key, in clear text"))
+	}
 
 	errs = AppendError(errs, ValidatePort(c.BindPort, "bindPort"))
 	errs = AppendError(errs, ValidatePort(c.KCPBindPort, "kcpBindPort"))

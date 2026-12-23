@@ -33,7 +33,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func writeSelfSignedKeyPair(t *testing.T, key crypto.Signer, name string) CertKeyPath {
+func writeSelfSignedKeyPair(t *testing.T, key crypto.Signer, name string) CertKeyPair {
 	t.Helper()
 
 	template := x509.Certificate{
@@ -51,13 +51,13 @@ func writeSelfSignedKeyPair(t *testing.T, key crypto.Signer, name string) CertKe
 	require.NoError(t, err)
 
 	dir := t.TempDir()
-	p := CertKeyPath{CertPath: filepath.Join(dir, "tls.crt"), KeyPath: filepath.Join(dir, "tls.key")}
-	require.NoError(t, os.WriteFile(p.CertPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER}), 0o600))
-	require.NoError(t, os.WriteFile(p.KeyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600))
+	p := CertKeyPair{CertFile: filepath.Join(dir, "tls.crt"), KeyFile: filepath.Join(dir, "tls.key")}
+	require.NoError(t, os.WriteFile(p.CertFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER}), 0o600))
+	require.NoError(t, os.WriteFile(p.KeyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600))
 	return p
 }
 
-func newClassicAndMLDSA(t *testing.T, classicName, mldsaName string) (classic, pq CertKeyPath) {
+func newClassicAndMLDSA(t *testing.T, classicName, mldsaName string) (classic, pq CertKeyPair) {
 	t.Helper()
 
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -93,7 +93,7 @@ func handshake(t *testing.T, server, client *tls.Config) (tls.ConnectionState, e
 
 func TestServerTLSConfigPreferredCertsHandshake(t *testing.T) {
 	classic, pq := newClassicAndMLDSA(t, "frp.example.com", "frp.example.com")
-	server, err := NewServerTLSConfigWithPreferredCerts(classic.CertPath, classic.KeyPath, "", []CertKeyPath{pq})
+	server, err := NewServerTLSConfigWithPreferredCerts(classic.CertFile, classic.KeyFile, "", []CertKeyPair{pq})
 	require.NoError(t, err)
 
 	for _, tc := range []struct {
@@ -104,10 +104,10 @@ func TestServerTLSConfigPreferredCertsHandshake(t *testing.T) {
 		want       x509.PublicKeyAlgorithm
 		wantErr    bool
 	}{
-		{name: "ML-DSA capable client", caPath: pq.CertPath, serverName: "frp.example.com", want: x509.MLDSA},
+		{name: "ML-DSA capable client", caPath: pq.CertFile, serverName: "frp.example.com", want: x509.MLDSA},
 		// ML-DSA is only defined for TLS 1.3, so this client needs the fallback.
 		{
-			name: "classic client", caPath: classic.CertPath, serverName: "frp.example.com",
+			name: "classic client", caPath: classic.CertFile, serverName: "frp.example.com",
 			maxVersion: tls.VersionTLS12, want: x509.ECDSA,
 		},
 		{name: "SNI matches no certificate", serverName: "other.example.com", want: x509.ECDSA},
@@ -115,7 +115,7 @@ func TestServerTLSConfigPreferredCertsHandshake(t *testing.T) {
 		{name: "no SNI", serverName: "127.0.0.1", want: x509.ECDSA},
 		// The server cannot know which CAs a client trusts, so an ML-DSA capable
 		// client must have the ML-DSA root before it turns verification on.
-		{name: "ML-DSA capable client without its root", caPath: classic.CertPath, serverName: "frp.example.com", wantErr: true},
+		{name: "ML-DSA capable client without its root", caPath: classic.CertFile, serverName: "frp.example.com", wantErr: true},
 	} {
 		// Clone is what the QUIC listener uses.
 		for listener, serverCfg := range map[string]*tls.Config{"tcp": server, "cloned": server.Clone()} {
@@ -143,7 +143,7 @@ func TestServerTLSConfigPreferredCertsHandshake(t *testing.T) {
 // Go 1.26 and older clients speak TLS 1.3 but do not offer ML-DSA signatures.
 func TestServerTLSConfigPreferredCertsTLS13WithoutMLDSA(t *testing.T) {
 	classic, pq := newClassicAndMLDSA(t, "frp.example.com", "frp.example.com")
-	server, err := NewServerTLSConfigWithPreferredCerts(classic.CertPath, classic.KeyPath, "", []CertKeyPath{pq})
+	server, err := NewServerTLSConfigWithPreferredCerts(classic.CertFile, classic.KeyFile, "", []CertKeyPair{pq})
 	require.NoError(t, err)
 
 	hello := &tls.ClientHelloInfo{
@@ -170,12 +170,12 @@ func TestServerTLSConfigPreferredCertsTLS13WithoutMLDSA(t *testing.T) {
 func TestServerTLSConfigPreferredCertsErrors(t *testing.T) {
 	classic, pq := newClassicAndMLDSA(t, "frp.example.com", "frp.example.com")
 
-	server, err := NewServerTLSConfigWithPreferredCerts(classic.CertPath, classic.KeyPath, "", nil)
+	server, err := NewServerTLSConfigWithPreferredCerts(classic.CertFile, classic.KeyFile, "", nil)
 	require.NoError(t, err)
 	require.Nil(t, server.GetCertificate)
 
-	_, err = NewServerTLSConfigWithPreferredCerts(classic.CertPath, classic.KeyPath, "", []CertKeyPath{
-		{CertPath: pq.CertPath, KeyPath: classic.KeyPath},
+	_, err = NewServerTLSConfigWithPreferredCerts(classic.CertFile, classic.KeyFile, "", []CertKeyPair{
+		{CertFile: pq.CertFile, KeyFile: classic.KeyFile},
 	})
-	require.ErrorContains(t, err, pq.CertPath)
+	require.ErrorContains(t, err, pq.CertFile)
 }

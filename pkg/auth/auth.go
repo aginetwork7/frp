@@ -103,7 +103,8 @@ func (a *ServerAuth) EncryptionKey() []byte {
 //
 // aginetwork7: with the jwt method every client holds its own token and frpc
 // uses that token as the key, so frps must use the token from the login
-// message instead of its own auth.token.
+// message instead of its own auth.token. The login message is sent before this
+// encryption starts, so the key is secret only if the connection uses TLS.
 func (a *ServerAuth) EncryptionKeyFor(loginMsg *msg.Login) []byte {
 	if a.method == v1.AuthMethodJWT && loginMsg != nil {
 		return []byte(loginMsg.PrivilegeKey)

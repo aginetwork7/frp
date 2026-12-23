@@ -205,6 +205,7 @@ func (ctl *Control) shutdownService() {
 		ctl.svr.GracefulClose(0)
 		return
 	}
+	ctl.xl.Warnf("no service is attached to this control, close the session only, frpc will reconnect")
 	ctl.closeSession()
 }
 

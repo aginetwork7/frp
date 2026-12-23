@@ -155,8 +155,8 @@ type Service struct {
 }
 
 func NewService(cfg *v1.ServerConfig) (*Service, error) {
-	preferredCerts := lo.Map(cfg.Transport.TLS.PreferredCerts, func(p v1.CertKeyPair, _ int) transport.CertKeyPath {
-		return transport.CertKeyPath{CertPath: p.CertFile, KeyPath: p.KeyFile}
+	preferredCerts := lo.Map(cfg.Transport.TLS.PreferredCerts, func(p v1.CertKeyPair, _ int) transport.CertKeyPair {
+		return transport.CertKeyPair{CertFile: p.CertFile, KeyFile: p.KeyFile}
 	})
 	tlsConfig, err := transport.NewServerTLSConfigWithPreferredCerts(
 		cfg.Transport.TLS.CertFile,

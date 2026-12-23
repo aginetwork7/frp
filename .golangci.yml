@@ -83,6 +83,7 @@ linters:
     - linters:
       - unparam
       text: is always false
+    # frp needs KCP stream mode and kcp-go offers no replacement (upstream #5604).
     - linters:
       - staticcheck
       path: ^pkg/util/net/kcp\.go$
@@ -93,13 +94,15 @@ linters:
       path: ^test/e2e/pkg/request/request\.go$
       text: "SA1019: .*DualStack"
     - linters:
-      - staticcheck
-      path: ^client/service\.go$
-      text: "SA4023"
-    - linters:
       - unparam
       path: ^test/e2e/v1/features/group\.go$
       text: "host.* always receives"
+    # vnetController.Run only returns on error, so "err != nil" is always true there.
+    - linters:
+      - staticcheck
+      path: ^client/service\.go$
+      text: "SA4023"
+      source: "vnetController\\.Run\\(\\)"
     # Tests build their own cookies and call local test servers.
     - linters:
       - gosec

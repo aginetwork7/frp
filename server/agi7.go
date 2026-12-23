@@ -13,12 +13,14 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/r3labs/sse/v2"
 
 	"github.com/fatedier/frp/pkg/auth"
+	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/pkg/metrics/mem"
 	"github.com/fatedier/frp/pkg/msg"
 	httppkg "github.com/fatedier/frp/pkg/util/http"
@@ -64,80 +66,121 @@ func newAuthMiddleware(next http.Handler, verifier auth.Verifier) *authMiddlewar
 }
 
 func (m authMiddleware) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	if !strings.HasSuffix(request.Host, forwardHost) {
+	// The vhost router matches on the canonical host, so the check must use it
+	// too. Otherwise "DEV.REMOTE.AGI7.AI", "dev.remote.agi7.ai:80" or a trailing
+	// dot would skip the check and still reach the device.
+	host, err := httppkg.CanonicalHost(request.Host)
+	if err != nil {
+		writer.WriteHeader(http.StatusBadRequest)
+		_, _ = writer.Write([]byte("invalid host"))
+		return
+	}
+	// There is no leading dot on purpose: this also covers *.dev-remote.agi7.ai,
+	// *.jp-remote.agi7.ai and so on.
+	if !strings.HasSuffix(host, forwardHost) {
 		m.next.ServeHTTP(writer, request)
 		return
 	}
 	if m.authVerify == nil {
-		writer.WriteHeader(http.StatusForbidden)
-		_, _ = fmt.Fprintf(writer, SessionErrMsgFmt, AuthFailed)
+		log.Errorf("reject request to %s: auth method is not jwt, cookie auth is unavailable", host)
+		writer.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = writer.Write([]byte("remote access is unavailable: frps auth method is not jwt"))
 		return
 	}
 
-	name := request.URL.Query().Get("name")
-	domain, _, _ := strings.Cut(request.Host, ".")
-	if name == fmt.Sprintf("%s.%s", forwardCookieName, domain) {
-		expiredAtValue := request.URL.Query().Get("expiredAt")
-		ee, err := strconv.ParseInt(expiredAtValue, 10, 64)
-		if err != nil {
-			writer.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprintf(writer, "failed to parse expiredAt field, expiredAt=%s", expiredAtValue)
-			return
-		}
+	domain, _, _ := strings.Cut(host, ".")
+	cookieName := forwardCookieName + "." + domain
 
-		//nolint:gosec // G124: keep the attributes this redirect has always set.
-		http.SetCookie(writer, &http.Cookie{
-			Name:    name,
-			Value:   request.URL.Query().Get("value"),
-			Path:    "/",
-			Domain:  request.Host,
-			Expires: time.Unix(ee, 0),
-		})
-		http.Redirect(writer, request, "/", http.StatusTemporaryRedirect)
+	if request.URL.Query().Get("name") == cookieName {
+		setCookieFromQuery(writer, request, host, cookieName)
+		return
+	}
+	if value := strings.TrimSpace(request.Header.Get(setCookieHeader)); value != "" {
+		setCookieFromHeader(writer, host, value)
+		return
+	}
+	if !m.authorize(writer, request, host, cookieName) {
 		return
 	}
 
-	setCookie := strings.TrimSpace(request.Header.Get(setCookieHeader))
-	if setCookie != "" {
-		var cc Cookie
-		if err := json.Unmarshal([]byte(setCookie), &cc); err != nil {
-			errMsg := fmt.Sprintf("failed to decode cookie json data, cookie=%s", setCookie)
-			log.Errorf("%s", errMsg)
-			writer.WriteHeader(http.StatusBadRequest)
-			_, _ = writer.Write([]byte(errMsg))
-			return
-		}
+	stripForwardCookies(request)
+	m.next.ServeHTTP(writer, request)
+}
 
-		ee, err := strconv.ParseInt(cc.ExpiredAt, 10, 64)
-		if err != nil {
-			writer.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprintf(writer, "failed to parse expiredAt field, expiredAt=%s", cc.ExpiredAt)
-			return
-		}
-
-		//nolint:gosec // G124: SameSite=None is deliberate, Secure and HttpOnly are set.
-		http.SetCookie(writer, &http.Cookie{
-			Name:     cc.Name,
-			Value:    cc.Value,
-			Path:     "/",
-			Domain:   request.Host,
-			Expires:  time.Unix(ee, 0),
-			Secure:   true,
-			SameSite: http.SameSiteNoneMode,
-			HttpOnly: true,
-		})
-		writer.WriteHeader(http.StatusOK)
-		_, _ = writer.Write([]byte("ok"))
+// setCookieFromQuery stores the token from the forward link as a cookie and
+// redirects to the device page.
+func setCookieFromQuery(writer http.ResponseWriter, request *http.Request, host, cookieName string) {
+	query := request.URL.Query()
+	expires, ok := parseExpiredAt(writer, query.Get("expiredAt"))
+	if !ok {
 		return
 	}
 
-	cookieName := fmt.Sprintf("%s.%s", forwardCookieName, domain)
+	//nolint:gosec // G124: SameSite is left to the browser default, so that pages embedding the device page keep working as before.
+	http.SetCookie(writer, &http.Cookie{
+		Name:     cookieName,
+		Value:    query.Get("value"),
+		Path:     "/",
+		Domain:   host,
+		Expires:  expires,
+		Secure:   true,
+		HttpOnly: true,
+	})
+	http.Redirect(writer, request, "/", http.StatusTemporaryRedirect)
+}
+
+// setCookieFromHeader stores the cookie described by the setCookieHeader JSON.
+// The value holds a session token, so it must not be logged or echoed.
+func setCookieFromHeader(writer http.ResponseWriter, host, value string) {
+	var cc Cookie
+	if err := json.Unmarshal([]byte(value), &cc); err != nil {
+		log.Errorf("failed to decode %s header, host=%s len=%d", setCookieHeader, host, len(value))
+		writer.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(writer, "failed to decode %s header", setCookieHeader)
+		return
+	}
+
+	expires, ok := parseExpiredAt(writer, cc.ExpiredAt)
+	if !ok {
+		return
+	}
+
+	//nolint:gosec // G124: SameSite=None is deliberate, Secure and HttpOnly are set.
+	http.SetCookie(writer, &http.Cookie{
+		Name:     cc.Name,
+		Value:    cc.Value,
+		Path:     "/",
+		Domain:   host,
+		Expires:  expires,
+		Secure:   true,
+		SameSite: http.SameSiteNoneMode,
+		HttpOnly: true,
+	})
+	writer.WriteHeader(http.StatusOK)
+	_, _ = writer.Write([]byte("ok"))
+}
+
+// parseExpiredAt parses unix seconds. It writes a 400 response and returns
+// false when the value is invalid.
+func parseExpiredAt(writer http.ResponseWriter, value string) (time.Time, bool) {
+	sec, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		writer.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(writer, "failed to parse expiredAt field, expiredAt=%s", value)
+		return time.Time{}, false
+	}
+	return time.Unix(sec, 0), true
+}
+
+// authorize checks that the forward cookie holds a valid token for host. It
+// writes a 403 response and returns false when it does not.
+func (m authMiddleware) authorize(writer http.ResponseWriter, request *http.Request, host, cookieName string) bool {
 	cookie, err := request.Cookie(cookieName)
 	if err != nil {
 		writer.WriteHeader(http.StatusForbidden)
 		log.Errorf("cookie not found, name=%s err=%s", cookieName, err.Error())
 		_, _ = fmt.Fprintf(writer, SessionErrMsgFmt, CookieNotFound)
-		return
+		return false
 	}
 
 	claims, err := m.authVerify.GetVerifyData(cookie.Value)
@@ -145,16 +188,19 @@ func (m authMiddleware) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		writer.WriteHeader(http.StatusForbidden)
 		log.Errorf("failed to verify auth, err=%s", err.Error())
 		_, _ = fmt.Fprintf(writer, SessionErrMsgFmt, AuthFailed)
-		return
+		return false
 	}
 
-	if !strings.HasPrefix(request.Host, fmt.Sprintf("%s.", claims["domain"])) {
+	if !strings.HasPrefix(host, fmt.Sprintf("%s.", claims["domain"])) {
 		writer.WriteHeader(http.StatusForbidden)
 		_, _ = writer.Write([]byte("domain access deny"))
-		return
+		return false
 	}
+	return true
+}
 
-	// Do not forward our own auth cookies to the device.
+// stripForwardCookies keeps our own auth cookies from reaching the device.
+func stripForwardCookies(request *http.Request) {
 	cookies := make([]string, 0)
 	for v := range strings.SplitSeq(request.Header.Get("Cookie"), ";") {
 		v = strings.TrimSpace(v)
@@ -164,36 +210,43 @@ func (m authMiddleware) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		cookies = append(cookies, v)
 	}
 	request.Header.Set("Cookie", strings.Join(cookies, ";"))
-
-	m.next.ServeHTTP(writer, request)
 }
 
+// proxyTraffic is written by recordProxyTraffic and read by publishProxyStatus,
+// which run in different goroutines.
 type proxyTraffic struct {
-	lastTraffic     int64
-	lastTrafficTime int64
+	lastTraffic     atomic.Int64
+	lastTrafficTime atomic.Int64
 }
 
 func newProxyTraffic() *proxyTraffic {
-	return &proxyTraffic{lastTrafficTime: time.Now().Unix()}
-}
-
-func (r *proxyTraffic) Set(d int64) *proxyTraffic {
-	if r.lastTraffic == d {
-		return r
-	}
-
-	r.lastTraffic = d
-	r.lastTrafficTime = time.Now().Unix()
+	r := &proxyTraffic{}
+	r.lastTrafficTime.Store(time.Now().Unix())
 	return r
 }
 
+// Set moves lastTrafficTime to now only if the traffic counter has changed.
+func (r *proxyTraffic) Set(d int64) *proxyTraffic {
+	if r.lastTraffic.Swap(d) == d {
+		return r
+	}
+
+	r.lastTrafficTime.Store(time.Now().Unix())
+	return r
+}
+
+// ProxyPublishInfo is the payload of an /api/sub event.
 type ProxyPublishInfo struct {
 	Name string `json:"name"`
 
-	// LastTrafficTime unix seconds
+	// LastTrafficTime is when frps last saw the proxy's outbound traffic counter
+	// change, in unix seconds. It is sampled every proxyTrafficCheckInterval and
+	// starts at the time the proxy was first seen, even without any traffic.
 	LastTrafficTime int64 `json:"last_traffic_time"`
-	Time            int64 `json:"time"`
-	Offline         bool  `json:"offline"`
+	// Time is when this event was published, in unix seconds.
+	Time int64 `json:"time"`
+	// Offline is true when the proxy has traffic statistics but is not registered.
+	Offline bool `json:"offline"`
 }
 
 type proxyStatus struct {
@@ -205,7 +258,7 @@ type proxyStatus struct {
 // httpProxyStatuses lists the http proxies known to the in-memory metrics
 // collector, which only runs while the dashboard (webServer) is enabled.
 func (svr *Service) httpProxyStatuses() []proxyStatus {
-	stats := mem.StatsCollector.GetProxiesByType("http")
+	stats := mem.StatsCollector.GetProxiesByType(string(v1.ProxyTypeHTTP))
 	out := make([]proxyStatus, 0, len(stats))
 	for _, ps := range stats {
 		_, online := svr.pxyManager.GetByName(ps.Name)
@@ -255,7 +308,7 @@ func (svr *Service) recordProxyTraffic() {
 		}
 	}
 
-	log.Infof("check and record proxy traffic, proxy_count=%d", len(seen))
+	log.Debugf("check and record proxy traffic, proxy_count=%d", len(seen))
 
 	svr.proxyTraffic.Range(func(key, _ any) bool {
 		if !seen[key.(string)] {
@@ -267,7 +320,7 @@ func (svr *Service) recordProxyTraffic() {
 
 func (svr *Service) publishProxyStatus() {
 	proxies := svr.httpProxyStatuses()
-	log.Infof("publish proxy status, proxy_count=%d, stream=%v", len(proxies), svr.ss.StreamExists(sseName))
+	log.Debugf("publish proxy status, proxy_count=%d, stream=%v", len(proxies), svr.ss.StreamExists(sseName))
 
 	for _, info := range proxies {
 		pp, ok := svr.proxyTraffic.Load(info.name)
@@ -277,7 +330,7 @@ func (svr *Service) publishProxyStatus() {
 
 		md, err := json.Marshal(ProxyPublishInfo{
 			Name:            info.name,
-			LastTrafficTime: pp.(*proxyTraffic).lastTrafficTime,
+			LastTrafficTime: pp.(*proxyTraffic).lastTrafficTime.Load(),
 			Offline:         info.offline,
 			Time:            time.Now().Unix(),
 		})
@@ -310,6 +363,8 @@ func (svr *Service) apiServerSub(w http.ResponseWriter, r *http.Request) {
 }
 
 // /api/proxy/:type/:name/close
+//
+// It stops the whole frpc that owns the proxy, not only this proxy.
 func (svr *Service) apiCloseProxyByTypeAndName(w http.ResponseWriter, r *http.Request) {
 	code, body := http.StatusOK, "ok"
 	defer func() {
@@ -320,7 +375,7 @@ func (svr *Service) apiCloseProxyByTypeAndName(w http.ResponseWriter, r *http.Re
 
 	name := mux.Vars(r)["name"]
 	pxy, ok := svr.pxyManager.GetByName(name)
-	if !ok {
+	if !ok || pxy.GetConfigurer().GetBaseConfig().Type != mux.Vars(r)["type"] {
 		code, body = http.StatusNotFound, "not found"
 		return
 	}
