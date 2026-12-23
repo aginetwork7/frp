@@ -56,8 +56,7 @@ func TestServeSSEOutlivesServerTimeoutsAndEndsCleanly(t *testing.T) {
 	const lifetime = 1500 * time.Millisecond
 	cfg := sseConfig{heartbeatInterval: 100 * time.Millisecond, maxConnLifetime: lifetime, writeTimeout: time.Second}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	ss := newSSEServer()
 	defer ss.Close()
 	go sseHeartbeat(ctx, ss, cfg.heartbeatInterval)
@@ -96,7 +95,7 @@ func TestSSEServerDoesNotReplayHistory(t *testing.T) {
 	defer ss.Close()
 	url := startSSETestServer(t, ss, cfg, time.Minute)
 
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		ss.Publish(sseName, &sse.Event{Data: []byte("old")})
 	}
 
@@ -170,7 +169,7 @@ func TestSSEStalledClientDoesNotBlockOthers(t *testing.T) {
 	published := make(chan struct{})
 	go func() {
 		defer close(published)
-		for i := 0; i < 200; i++ {
+		for range 200 {
 			ss.Publish(sseName, &sse.Event{Data: data})
 		}
 		ss.Publish(sseName, &sse.Event{Data: []byte("marker")})
@@ -257,8 +256,7 @@ func TestServiceSSEHeartbeatStopsOnClose(t *testing.T) {
 	go svr.Run(context.Background())
 
 	url := startSSETestServer(t, svr.ss, defaultSSEConfig(), time.Minute)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	require.NoError(err)
 	resp, err := http.DefaultClient.Do(req)

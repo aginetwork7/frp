@@ -87,6 +87,24 @@ linters:
       - staticcheck
       path: ^pkg/util/net/kcp\.go$
       text: "SA1019: .*SetStreamMode"
+    # Upstream code, left as is to keep syncs from fatedier/frp conflict free.
+    - linters:
+      - staticcheck
+      path: ^test/e2e/pkg/request/request\.go$
+      text: "SA1019: .*DualStack"
+    - linters:
+      - staticcheck
+      path: ^client/service\.go$
+      text: "SA4023"
+    - linters:
+      - unparam
+      path: ^test/e2e/v1/features/group\.go$
+      text: "host.* always receives"
+    # Tests build their own cookies and call local test servers.
+    - linters:
+      - gosec
+      path: _test\.go$
+      text: "G107|G124"
     paths:
     - .*\.pb\.go
     - .*\.gen\.go

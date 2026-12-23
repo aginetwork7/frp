@@ -87,7 +87,6 @@ func (auth *JWTAuthSetterVerifier) GetVerifyData(token string) (jwt.MapClaims, e
 		}
 		return []byte(key), nil
 	})
-
 	if err != nil {
 		if errors.Is(err, jwt.ErrTokenExpired) {
 			return nil, errors.New("token is expired")

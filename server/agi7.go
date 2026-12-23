@@ -75,7 +75,7 @@ func (m authMiddleware) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 
 	name := request.URL.Query().Get("name")
-	domain := strings.SplitN(request.Host, ".", 2)[0]
+	domain, _, _ := strings.Cut(request.Host, ".")
 	if name == fmt.Sprintf("%s.%s", forwardCookieName, domain) {
 		expiredAtValue := request.URL.Query().Get("expiredAt")
 		ee, err := strconv.ParseInt(expiredAtValue, 10, 64)
@@ -85,6 +85,7 @@ func (m authMiddleware) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			return
 		}
 
+		//nolint:gosec // G124: keep the attributes this redirect has always set.
 		http.SetCookie(writer, &http.Cookie{
 			Name:    name,
 			Value:   request.URL.Query().Get("value"),
@@ -114,6 +115,7 @@ func (m authMiddleware) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			return
 		}
 
+		//nolint:gosec // G124: SameSite=None is deliberate, Secure and HttpOnly are set.
 		http.SetCookie(writer, &http.Cookie{
 			Name:     cc.Name,
 			Value:    cc.Value,
@@ -154,7 +156,7 @@ func (m authMiddleware) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 
 	// Do not forward our own auth cookies to the device.
 	cookies := make([]string, 0)
-	for _, v := range strings.Split(request.Header.Get("Cookie"), ";") {
+	for v := range strings.SplitSeq(request.Header.Get("Cookie"), ";") {
 		v = strings.TrimSpace(v)
 		if strings.HasPrefix(v, forwardCookieName+".") {
 			continue
