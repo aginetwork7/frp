@@ -203,9 +203,18 @@ func TestAuthMiddlewareSetCookieFromHeader(t *testing.T) {
 	require.True(t, cookies[0].HttpOnly)
 	require.Equal(t, http.SameSiteNoneMode, cookies[0].SameSite)
 
-	rec = serveHeader(`{"name":"n","value":"tok","expiredAt":"tomorrow"}`)
+	rec = serveHeader(`{"name":"agi7.forward.auth.dev1","value":"tok","expiredAt":"tomorrow"}`)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "expiredAt")
 	require.Empty(t, rec.Result().Cookies())
+
+	// Only this host's own auth cookie can be set, and nothing is echoed.
+	for _, name := range []string{"", "session-name", "agi7.forward.auth.dev2"} {
+		rec = serveHeader(`{"name":"` + name + `","value":"secret-token","expiredAt":"4102444800"}`)
+		require.Equal(t, http.StatusBadRequest, rec.Code, name)
+		require.Empty(t, rec.Result().Cookies(), name)
+		require.Equal(t, "invalid cookie name in "+setCookieHeader+" header", rec.Body.String())
+	}
 
 	// The response must not echo the token.
 	rec = serveHeader(`{"value":"secret-token"`)
@@ -226,4 +235,24 @@ func TestAuthMiddlewareStripsForwardCookies(t *testing.T) {
 	)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "session=a;theme=b", got)
+}
+
+func TestStripForwardCookies(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cookie string
+		want   []string
+	}{
+		{"only the auth cookie", forwardCookieName + ".dev1=x", nil},
+		{"only auth cookies and empty parts", forwardCookieName + ".dev1=x; ;" + forwardCookieName + ".dev2=y;", nil},
+		{"empty parts are dropped", "a=1;; " + forwardCookieName + ".dev1=x; b=2;", []string{"a=1;b=2"}},
+		{"similar name is kept", forwardCookieName + "=1", []string{forwardCookieName + "=1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Cookie", tc.cookie)
+			stripForwardCookies(req)
+			require.Equal(t, tc.want, req.Header.Values("Cookie"))
+		})
+	}
 }

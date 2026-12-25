@@ -735,7 +735,6 @@ func (ctl *Control) worker() {
 func (ctl *Control) registerMsgHandlers() {
 	ctl.msgDispatcher.RegisterHandler(&msg.NewProxy{}, ctl.handleNewProxy)
 	ctl.msgDispatcher.RegisterHandler(&msg.Ping{}, ctl.handlePing)
-	ctl.msgDispatcher.RegisterHandler(&msg.ClientProxyClose{}, ctl.handleClientProxyClose)
 	ctl.msgDispatcher.RegisterHandler(&msg.NatHoleVisitor{}, msg.AsyncHandler(ctl.handleNatHoleVisitor))
 	ctl.msgDispatcher.RegisterHandler(&msg.NatHoleClient{}, msg.AsyncHandler(ctl.handleNatHoleClient))
 	ctl.msgDispatcher.RegisterHandler(&msg.NatHoleReport{}, msg.AsyncHandler(ctl.handleNatHoleReport))
@@ -787,13 +786,14 @@ func (ctl *Control) handlePing(m msg.Message) {
 	}
 	retContent, err := ctl.sessionCtx.PluginManager.Ping(content)
 	// aginetwork7: an auth failure is reported separately so that frpc stops
-	// instead of reconnecting with the same rejected token.
+	// instead of reconnecting with the same rejected token. frpc only checks that
+	// it is not empty; the reason stays in the frps log.
 	var authErr string
 	if err == nil {
 		inMsg = &retContent.Ping
 		err = ctl.sessionCtx.AuthVerifier.VerifyPing(inMsg)
 		if err != nil {
-			authErr = err.Error()
+			authErr = "auth failed"
 		}
 	}
 	if err != nil {
@@ -807,14 +807,6 @@ func (ctl *Control) handlePing(m msg.Message) {
 	ctl.lastPing.Store(time.Now())
 	xl.Debugf("receive heartbeat")
 	_ = ctl.msgDispatcher.Send(&msg.Pong{})
-}
-
-// handleClientProxyClose is an aginetwork7 extension: it relays a
-// ClientProxyClose message back to frpc.
-func (ctl *Control) handleClientProxyClose(m msg.Message) {
-	inMsg := m.(*msg.ClientProxyClose)
-	ctl.xl.Debugf("relay client proxy close message, name=%s", inMsg.Name)
-	_ = ctl.msgDispatcher.Send(inMsg)
 }
 
 func (ctl *Control) handleNatHoleVisitor(m msg.Message) {

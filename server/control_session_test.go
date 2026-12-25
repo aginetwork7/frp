@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -23,6 +24,8 @@ import (
 	fmux "github.com/fatedier/yamux"
 	"github.com/stretchr/testify/require"
 
+	"github.com/fatedier/frp/pkg/auth"
+	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/pkg/msg"
 	"github.com/fatedier/frp/pkg/proto/wire"
 	"github.com/fatedier/frp/pkg/util/util"
@@ -136,6 +139,44 @@ func TestControlConcurrentReplacementClosesLosingSessions(t *testing.T) {
 		require.ErrorIs(t, err, fmux.ErrSessionShutdown)
 	}
 	require.Equal(t, 1, winners)
+}
+
+// The reason of a rejected ping stays in the frps log. frpc only checks that
+// AuthErr is not empty.
+func TestControlPingAuthFailure(t *testing.T) {
+	for _, detailed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("detailedErrorsToClient=%v", detailed), func(t *testing.T) {
+			svr := newControlTestService(t)
+			svr.cfg.DetailedErrorsToClient = &detailed
+			ctl, _, _, conn := newYamuxTestControl(t, svr)
+			ctl.sessionCtx.AuthVerifier = auth.NewJWTAuth([]v1.AuthScope{v1.AuthScopeHeartBeats}, "", testJWTSecret)
+
+			require.NoError(t, conn.SetDeadline(time.Now().Add(3*time.Second)))
+			require.NoError(t, conn.WriteMsg(&msg.Ping{PrivilegeKey: "not-a-jwt"}))
+			response, err := conn.ReadMsg()
+			require.NoError(t, err)
+			pong, ok := response.(*msg.Pong)
+			require.True(t, ok)
+			require.Equal(t, "auth failed", pong.AuthErr)
+			if detailed {
+				require.Contains(t, pong.Error, "malformed")
+			} else {
+				require.Equal(t, "invalid ping", pong.Error)
+			}
+		})
+	}
+}
+
+// frpc never sends ClientProxyClose. If one arrives anyway, frps neither sends
+// it back nor drops the connection.
+func TestControlIgnoresClientProxyClose(t *testing.T) {
+	_, _, _, conn := newYamuxTestControl(t, newControlTestService(t))
+	require.NoError(t, conn.SetDeadline(time.Now().Add(3*time.Second)))
+	require.NoError(t, conn.WriteMsg(&msg.ClientProxyClose{Name: "p"}))
+	require.NoError(t, conn.WriteMsg(&msg.Ping{}))
+	response, err := conn.ReadMsg()
+	require.NoError(t, err)
+	require.Equal(t, &msg.Pong{}, response)
 }
 
 func newYamuxTestSession(t *testing.T) (*fmux.Session, *fmux.Session, *msg.Conn, *msg.Conn) {

@@ -106,6 +106,7 @@ func TestValidateServerConfigJWTWithoutTLSWarns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &v1.ServerConfig{}
 			cfg.Auth.Method = tc.method
+			cfg.Auth.Secret = "secret"
 			require.NoError(t, cfg.Complete())
 			cfg.Transport.TLS.Force = tc.force
 			warning, err := NewConfigValidator(nil).ValidateServerConfig(cfg)
@@ -115,6 +116,30 @@ func TestValidateServerConfigJWTWithoutTLSWarns(t *testing.T) {
 			} else {
 				require.NoError(t, warning)
 			}
+		})
+	}
+}
+
+func TestValidateServerConfigJWTRequiresSecret(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		method  v1.AuthMethod
+		secret  string
+		wantErr bool
+	}{
+		{"jwt without secret", v1.AuthMethodJWT, "", true},
+		{"jwt with secret", v1.AuthMethodJWT, "secret", false},
+		{"token without secret", v1.AuthMethodToken, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validServerConfigWithAuth(v1.AuthServerConfig{Method: tc.method, Secret: tc.secret})
+			require.NoError(t, cfg.Complete())
+			_, err := NewConfigValidator(nil).ValidateServerConfig(cfg)
+			if tc.wantErr {
+				require.ErrorContains(t, err, `auth.secret must be set when auth.method = "jwt"`)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }

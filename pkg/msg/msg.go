@@ -252,8 +252,8 @@ type NatHoleReport struct {
 	Success bool   `json:"success,omitempty"`
 }
 
-// ClientProxyClose is an aginetwork7 extension. frps relays it to frpc, which
-// then shuts down gracefully.
+// ClientProxyClose is an aginetwork7 extension. frps sends it to frpc, which
+// then shuts down gracefully. frps ignores it when it receives one.
 type ClientProxyClose struct {
 	Name string
 }

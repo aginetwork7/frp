@@ -96,7 +96,7 @@ func (m authMiddleware) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	if value := strings.TrimSpace(request.Header.Get(setCookieHeader)); value != "" {
-		setCookieFromHeader(writer, host, value)
+		setCookieFromHeader(writer, host, cookieName, value)
 		return
 	}
 	if !m.authorize(writer, request, host, cookieName) {
@@ -131,12 +131,19 @@ func setCookieFromQuery(writer http.ResponseWriter, request *http.Request, host,
 
 // setCookieFromHeader stores the cookie described by the setCookieHeader JSON.
 // The value holds a session token, so it must not be logged or echoed.
-func setCookieFromHeader(writer http.ResponseWriter, host, value string) {
+func setCookieFromHeader(writer http.ResponseWriter, host, cookieName, value string) {
 	var cc Cookie
 	if err := json.Unmarshal([]byte(value), &cc); err != nil {
-		log.Errorf("failed to decode %s header, host=%s len=%d", setCookieHeader, host, len(value))
+		log.Debugf("failed to decode %s header, host=%s len=%d", setCookieHeader, host, len(value))
 		writer.WriteHeader(http.StatusBadRequest)
 		_, _ = fmt.Fprintf(writer, "failed to decode %s header", setCookieHeader)
+		return
+	}
+
+	// Only the cookie that authorize reads for this host may be set.
+	if cc.Name != cookieName {
+		writer.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(writer, "invalid cookie name in %s header", setCookieHeader)
 		return
 	}
 
@@ -147,7 +154,7 @@ func setCookieFromHeader(writer http.ResponseWriter, host, value string) {
 
 	//nolint:gosec // G124: SameSite=None is deliberate, Secure and HttpOnly are set.
 	http.SetCookie(writer, &http.Cookie{
-		Name:     cc.Name,
+		Name:     cookieName,
 		Value:    cc.Value,
 		Path:     "/",
 		Domain:   host,
@@ -173,12 +180,13 @@ func parseExpiredAt(writer http.ResponseWriter, value string) (time.Time, bool) 
 }
 
 // authorize checks that the forward cookie holds a valid token for host. It
-// writes a 403 response and returns false when it does not.
+// writes a 403 response and returns false when it does not. Anyone can trigger
+// these failures, so they are logged at debug level only.
 func (m authMiddleware) authorize(writer http.ResponseWriter, request *http.Request, host, cookieName string) bool {
 	cookie, err := request.Cookie(cookieName)
 	if err != nil {
 		writer.WriteHeader(http.StatusForbidden)
-		log.Errorf("cookie not found, name=%s err=%s", cookieName, err.Error())
+		log.Debugf("cookie not found, name=%s err=%s", cookieName, err.Error())
 		_, _ = fmt.Fprintf(writer, SessionErrMsgFmt, CookieNotFound)
 		return false
 	}
@@ -186,7 +194,7 @@ func (m authMiddleware) authorize(writer http.ResponseWriter, request *http.Requ
 	claims, err := m.authVerify.GetVerifyData(cookie.Value)
 	if err != nil {
 		writer.WriteHeader(http.StatusForbidden)
-		log.Errorf("failed to verify auth, err=%s", err.Error())
+		log.Debugf("failed to verify auth, err=%s", err.Error())
 		_, _ = fmt.Fprintf(writer, SessionErrMsgFmt, AuthFailed)
 		return false
 	}
@@ -204,10 +212,14 @@ func stripForwardCookies(request *http.Request) {
 	cookies := make([]string, 0)
 	for v := range strings.SplitSeq(request.Header.Get("Cookie"), ";") {
 		v = strings.TrimSpace(v)
-		if strings.HasPrefix(v, forwardCookieName+".") {
+		if v == "" || strings.HasPrefix(v, forwardCookieName+".") {
 			continue
 		}
 		cookies = append(cookies, v)
+	}
+	if len(cookies) == 0 {
+		request.Header.Del("Cookie")
+		return
 	}
 	request.Header.Set("Cookie", strings.Join(cookies, ";"))
 }

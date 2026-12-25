@@ -529,6 +529,10 @@ func (svr *Service) closeResources() {
 	if svr.webServer != nil {
 		svr.webServer.Close()
 	}
+	if svr.ss != nil {
+		// Ends the stream's goroutine. Publish returns immediately afterwards.
+		svr.ss.Close()
+	}
 	if svr.metricsServer != nil {
 		svr.metricsServer.Close()
 	}
