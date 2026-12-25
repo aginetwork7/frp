@@ -77,9 +77,14 @@ func (auth *JWTAuthSetterVerifier) VerifyNewWorkConn(m *msg.NewWorkConn) error {
 	return auth.VerifyToken("", token)
 }
 
+// GetVerifyData returns the claims of a valid token. Errors are logged and may be
+// sent to the client, so they must not contain the token or its claims.
 func (auth *JWTAuthSetterVerifier) GetVerifyData(token string) (jwt.MapClaims, error) {
 	methodKey := map[string]string{jwt.SigningMethodHS256.Alg(): auth.secret}
-	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Name}))
+	parser := jwt.NewParser(
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Name}),
+		jwt.WithExpirationRequired(),
+	)
 	parsedToken, err := parser.Parse(token, func(t *jwt.Token) (any, error) {
 		key, ok := methodKey[t.Method.Alg()]
 		if !ok {
@@ -87,7 +92,6 @@ func (auth *JWTAuthSetterVerifier) GetVerifyData(token string) (jwt.MapClaims, e
 		}
 		return []byte(key), nil
 	})
-
 	if err != nil {
 		if errors.Is(err, jwt.ErrTokenExpired) {
 			return nil, errors.New("token is expired")
@@ -96,12 +100,12 @@ func (auth *JWTAuthSetterVerifier) GetVerifyData(token string) (jwt.MapClaims, e
 	}
 
 	if !parsedToken.Valid {
-		return nil, fmt.Errorf("token %s is invalid", token)
+		return nil, errors.New("token is invalid")
 	}
 
 	claims, ok := parsedToken.Claims.(jwt.MapClaims)
 	if !ok {
-		return nil, fmt.Errorf("claims %v is invalid", parsedToken.Claims)
+		return nil, errors.New("token claims are invalid")
 	}
 
 	return claims, nil
@@ -120,7 +124,7 @@ func (auth *JWTAuthSetterVerifier) VerifyToken(user, token string) error {
 	if len(user) > 0 {
 		id := claims["aud"]
 		if id != user {
-			return fmt.Errorf("token %s is not for user %s", token, user)
+			return fmt.Errorf("token is not for user %s", user)
 		}
 	}
 

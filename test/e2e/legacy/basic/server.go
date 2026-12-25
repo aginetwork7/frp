@@ -1,6 +1,7 @@
 package basic
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strconv"
@@ -9,7 +10,6 @@ import (
 
 	"github.com/fatedier/frp/test/e2e/framework"
 	"github.com/fatedier/frp/test/e2e/framework/consts"
-	"github.com/fatedier/frp/test/e2e/pkg/port"
 	"github.com/fatedier/frp/test/e2e/pkg/request"
 )
 
@@ -19,25 +19,34 @@ var _ = ginkgo.Describe("[Feature: Server Manager]", func() {
 	ginkgo.It("Ports Whitelist", func() {
 		serverConf := consts.LegacyDefaultServerConfig
 		clientConf := consts.LegacyDefaultClientConfig
+		tcpAllowedRange := f.AllocConsecutivePorts(2)
+		singleAllowedPort := f.AllocPort()
+		udpAllowedRange := f.AllocConsecutivePorts(2)
+		tcpPortNotAllowed := f.AllocPort()
+		udpPortNotAllowed := f.AllocPort()
 
-		serverConf += `
-			allow_ports = 10000-11000,11002,12000-13000
-		`
+		serverConf += fmt.Sprintf(`
+			allow_ports = %d-%d,%d,%d-%d
+		`, tcpAllowedRange[0], tcpAllowedRange[1], singleAllowedPort, udpAllowedRange[0], udpAllowedRange[1])
 
-		tcpPortName := port.GenName("TCP", port.WithRangePorts(10000, 11000))
-		udpPortName := port.GenName("UDP", port.WithRangePorts(12000, 13000))
 		clientConf += fmt.Sprintf(`
-			[tcp-allowded-in-range]
+			[tcp-allowed-in-range]
 			type = tcp
 			local_port = {{ .%s }}
-			remote_port = {{ .%s }}
-			`, framework.TCPEchoServerPort, tcpPortName)
+			remote_port = %d
+			`, framework.TCPEchoServerPort, tcpAllowedRange[0])
+		clientConf += fmt.Sprintf(`
+			[tcp-allowed-single]
+			type = tcp
+			local_port = {{ .%s }}
+			remote_port = %d
+			`, framework.TCPEchoServerPort, singleAllowedPort)
 		clientConf += fmt.Sprintf(`
 			[tcp-port-not-allowed]
 			type = tcp
 			local_port = {{ .%s }}
-			remote_port = 11001
-			`, framework.TCPEchoServerPort)
+			remote_port = %d
+			`, framework.TCPEchoServerPort, tcpPortNotAllowed)
 		clientConf += fmt.Sprintf(`
 			[tcp-port-unavailable]
 			type = tcp
@@ -48,40 +57,46 @@ var _ = ginkgo.Describe("[Feature: Server Manager]", func() {
 			[udp-allowed-in-range]
 			type = udp
 			local_port = {{ .%s }}
-			remote_port = {{ .%s }}
-			`, framework.UDPEchoServerPort, udpPortName)
+			remote_port = %d
+			`, framework.UDPEchoServerPort, udpAllowedRange[0])
 		clientConf += fmt.Sprintf(`
 			[udp-port-not-allowed]
 			type = udp
 			local_port = {{ .%s }}
-			remote_port = 11003
-			`, framework.UDPEchoServerPort)
+			remote_port = %d
+			`, framework.UDPEchoServerPort, udpPortNotAllowed)
 
-		f.RunProcesses([]string{serverConf}, []string{clientConf})
+		f.RunProcesses(serverConf, []string{clientConf})
 
 		// TCP
 		// Allowed in range
-		framework.NewRequestExpect(f).PortName(tcpPortName).Ensure()
+		framework.NewRequestExpect(f).Port(tcpAllowedRange[0]).Ensure()
+
+		// Allowed single port
+		framework.NewRequestExpect(f).Port(singleAllowedPort).Ensure()
 
 		// Not Allowed
-		framework.NewRequestExpect(f).Port(11001).ExpectError(true).Ensure()
+		framework.NewRequestExpect(f).Port(tcpPortNotAllowed).ExpectError(true).Ensure()
 
 		// Unavailable, already bind by frps
 		framework.NewRequestExpect(f).PortName(consts.PortServerName).ExpectError(true).Ensure()
 
 		// UDP
 		// Allowed in range
-		framework.NewRequestExpect(f).Protocol("udp").PortName(udpPortName).Ensure()
+		framework.NewRequestExpect(f).Protocol("udp").Port(udpAllowedRange[0]).Ensure()
 
 		// Not Allowed
 		framework.NewRequestExpect(f).RequestModify(func(r *request.Request) {
-			r.UDP().Port(11003)
+			r.UDP().Port(udpPortNotAllowed)
 		}).ExpectError(true).Ensure()
 	})
 
 	ginkgo.It("Alloc Random Port", func() {
 		serverConf := consts.LegacyDefaultServerConfig
 		clientConf := consts.LegacyDefaultClientConfig
+
+		p1, p2 := f.AllocPort(), f.AllocPort()
+		serverConf += fmt.Sprintf("\nallow_ports = %d,%d\n", p1, p2)
 
 		adminPort := f.AllocPort()
 		clientConf += fmt.Sprintf(`
@@ -96,29 +111,31 @@ var _ = ginkgo.Describe("[Feature: Server Manager]", func() {
 		local_port = {{ .%s }}
 		`, adminPort, framework.TCPEchoServerPort, framework.UDPEchoServerPort)
 
-		f.RunProcesses([]string{serverConf}, []string{clientConf})
+		f.RunProcesses(serverConf, []string{clientConf})
 
 		client := f.APIClientForFrpc(adminPort)
 
 		// tcp random port
-		status, err := client.GetProxyStatus("tcp")
+		status, err := client.GetProxyStatus(context.Background(), "tcp")
 		framework.ExpectNoError(err)
 
 		_, portStr, err := net.SplitHostPort(status.RemoteAddr)
 		framework.ExpectNoError(err)
 		port, err := strconv.Atoi(portStr)
 		framework.ExpectNoError(err)
+		framework.ExpectContainElements([]int{p1, p2}, port)
 
 		framework.NewRequestExpect(f).Port(port).Ensure()
 
 		// udp random port
-		status, err = client.GetProxyStatus("udp")
+		status, err = client.GetProxyStatus(context.Background(), "udp")
 		framework.ExpectNoError(err)
 
 		_, portStr, err = net.SplitHostPort(status.RemoteAddr)
 		framework.ExpectNoError(err)
 		port, err = strconv.Atoi(portStr)
 		framework.ExpectNoError(err)
+		framework.ExpectContainElements([]int{p1, p2}, port)
 
 		framework.NewRequestExpect(f).Protocol("udp").Port(port).Ensure()
 	})
@@ -137,7 +154,7 @@ var _ = ginkgo.Describe("[Feature: Server Manager]", func() {
 		custom_domains = example.com
 		`, framework.HTTPSimpleServerPort)
 
-		f.RunProcesses([]string{serverConf}, []string{clientConf})
+		f.RunProcesses(serverConf, []string{clientConf})
 
 		framework.NewRequestExpect(f).RequestModify(func(r *request.Request) {
 			r.HTTP().HTTPHost("example.com")
@@ -164,7 +181,7 @@ var _ = ginkgo.Describe("[Feature: Server Manager]", func() {
 		custom_domains = example.com
 		`, framework.HTTPSimpleServerPort)
 
-		f.RunProcesses([]string{serverConf}, []string{clientConf})
+		f.RunProcesses(serverConf, []string{clientConf})
 
 		framework.NewRequestExpect(f).RequestModify(func(r *request.Request) {
 			r.HTTP().HTTPPath("/healthz")

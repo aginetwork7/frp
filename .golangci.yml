@@ -1,46 +1,146 @@
+version: "2"
+run:
+  concurrency: 4
+  timeout: 20m
+  build-tags:
+  - integ
+  - integfuzz
 linters:
-  fast: true
-  disable-all: true
+  default: none
   enable:
-    #    - bodyclose     # checks whether HTTP response body is closed successfully
-#    - errcheck      # Errcheck is a program for checking for unchecked errors in go programs. These unchecked errors can be critical bugs in some cases
-#    - gosimple      # Linter for Go source code that specializes in simplifying a code
-    - govet         # Vet examines Go source code and reports suspicious constructs, such as Printf calls whose arguments do not align with the format string
-    #    - ineffassign   # Detects when assignments to existing variables are not used
-    #    - dogsled       # Checks assignments with too many blank identifiers (e.g. x, , , _, := f())
-    #    - goconst       # Finds repeated strings that could be replaced by a constant
-    - goimports     # Goimports does everything that gofmt does. Additionally it checks unused imports
-    #    - goprintffuncname # Checks that printf-like functions are named with f at the end
-    #    - nolintlint     # Reports ill-formed or insufficient nolint directives
-    #    - rowserrcheck   # checks whether Err of rows is checked successfully
-#    - staticcheck    # Staticcheck is a go vet on steroids, applying a ton of static analysis checks
-#    - unconvert      # Remove unnecessary type conversions
-#    - unparam        # Reports unused function parameters
-#    - unused         # Checks Go code for unused constants, variables, functions and types
+  - asciicheck
+  - copyloopvar
+  - errcheck
+  - gocritic
+  - gosec
+  - govet
+  - ineffassign
+  - lll
+  - makezero
+  - misspell
+  - modernize
+  - prealloc
+  - predeclared
+  - revive
+  - staticcheck
+  - unconvert
+  - unparam
+  - unused
+  settings:
+    errcheck:
+      check-type-assertions: false
+      check-blank: false
+    gocritic:
+      disabled-checks:
+      - exitAfterDefer
+    gosec:
+      excludes: ["G115", "G117", "G118", "G204", "G401", "G402", "G404", "G501", "G703", "G704", "G705"]
+      severity: low
+      confidence: low
+    govet:
+      disable:
+      - shadow
+    lll:
+      line-length: 160
+      tab-width: 1
+    misspell:
+      locale: US
+      ignore-rules:
+      - cancelled
+      - marshalled
+    modernize:
+      disable:
+      - omitzero
+      - embedlit
+      - errorsastype
+    unparam:
+      check-exported: false
+  exclusions:
+    generated: lax
+    presets:
+    - comments
+    - common-false-positives
+    - legacy
+    - std-error-handling
+    rules:
+    - linters:
+      - errcheck
+      - maligned
+      path: _test\.go$|^tests/|^samples/
+    - linters:
+      - revive
+      - staticcheck
+      text: use underscores in Go names
+    - linters:
+      - revive
+      text: unused-parameter
+    - linters:
+      - revive
+      text: "avoid meaningless package names"
+    - linters:
+      - revive
+      text: "Go standard library package names"
+    - linters:
+      - unparam
+      text: is always false
+    # frp needs KCP stream mode and kcp-go offers no replacement (upstream #5604).
+    - linters:
+      - staticcheck
+      path: ^pkg/util/net/kcp\.go$
+      text: "SA1019: .*SetStreamMode"
+    # Upstream code, left as is to keep syncs from fatedier/frp conflict free.
+    - linters:
+      - staticcheck
+      path: ^test/e2e/pkg/request/request\.go$
+      text: "SA1019: .*DualStack"
+    - linters:
+      - unparam
+      path: ^test/e2e/v1/features/group\.go$
+      text: "host.* always receives"
+    # vnetController.Run only returns on error, so "err != nil" is always true there.
+    - linters:
+      - staticcheck
+      path: ^client/service\.go$
+      text: "SA4023"
+      source: "vnetController\\.Run\\(\\)"
+    # Tests build their own cookies and call local test servers.
+    - linters:
+      - gosec
+      path: _test\.go$
+      text: "G107|G124"
+    paths:
+    - .*\.pb\.go
+    - .*\.gen\.go
+    - genfiles$
+    - vendor$
+    - bin$
+    - third_party$
+    - builtin$
+    - examples$
+    - node_modules
+formatters:
+  enable:
+  - gci
+  - gofumpt
+  - goimports
+  settings:
+    gci:
+      sections:
+      - standard
+      - default
+      - prefix(github.com/fatedier/frp/)
+  exclusions:
+    generated: lax
+    paths:
+    - .*\.pb\.go
+    - .*\.gen\.go
+    - genfiles$
+    - vendor$
+    - bin$
+    - third_party$
+    - builtin$
+    - examples$
+    - node_modules
 issues:
-  # List of regexps of issue texts to exclude.
-  #
-  # But independently of this option we use default exclude patterns,
-  # it can be disabled by `exclude-use-default: false`.
-  # To list all excluded by default patterns execute `golangci-lint run --help`
-  #
-  # Default: https://golangci-lint.run/usage/false-positives/#default-exclusions
-  # Excluding configuration per-path, per-linter, per-text and per-source
-  exclude-rules:
-    # Exclude some linters from running on tests files.
-    - path: _test\.go
-      linters:
-        - gocyclo
-        - errcheck
-        - dupl
-        - gosec
-    # Run some linter only for test files by excluding its issues for everything else.
-    - path-except: _test\.go
-      linters:
-        - forbidigo
-
-  exclude-dirs:
-    - example/
-  exclude-files:
-    - ".*_test\\.go$"
-  exclude-generated: strict
+  max-issues-per-linter: 0
+  max-same-issues: 0

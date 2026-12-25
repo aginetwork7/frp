@@ -24,12 +24,14 @@ type generalTestConfigures struct {
 }
 
 func renderBindPortConfig(protocol string) string {
-	if protocol == "kcp" {
+	switch protocol {
+	case "kcp":
 		return fmt.Sprintf(`kcpBindPort = {{ .%s }}`, consts.PortServerName)
-	} else if protocol == "quic" {
+	case "quic":
 		return fmt.Sprintf(`quicBindPort = {{ .%s }}`, consts.PortServerName)
+	default:
+		return ""
 	}
-	return ""
 }
 
 func runClientServerTest(f *framework.Framework, configures *generalTestConfigures) {
@@ -76,7 +78,7 @@ func runClientServerTest(f *framework.Framework, configures *generalTestConfigur
 		clientConfs = append(clientConfs, client2Conf)
 	}
 
-	f.RunProcesses([]string{serverConf}, clientConfs)
+	f.RunProcesses(serverConf, clientConfs)
 
 	if configures.testDelay > 0 {
 		time.Sleep(configures.testDelay)
@@ -113,29 +115,29 @@ var _ = ginkgo.Describe("[Feature: Client-Server]", func() {
 	// wss is special, it needs to be tested separately.
 	// frps only supports ws, so there should be a proxy to terminate TLS before frps.
 	ginkgo.Describe("Protocol wss", func() {
-		wssPort := f.AllocPort()
-		configures := &generalTestConfigures{
-			clientPrefix: fmt.Sprintf(`
-				serverAddr = "127.0.0.1"
-				serverPort = %d
-				loginFailExit = false
-				transport.protocol = "wss"
-				log.level = "trace"
-			`, wssPort),
-			// Due to the fact that frps cannot directly accept wss connections, we use the https2http plugin of another frpc to terminate TLS.
-			client2: fmt.Sprintf(`
-				[[proxies]]
-				name = "wss2ws"
-				type = "tcp"
-				remotePort = %d
-				[proxies.plugin]
-				type = "https2http"
-				localAddr = "127.0.0.1:{{ .%s }}"
-			`, wssPort, consts.PortServerName),
-			testDelay: 10 * time.Second,
-		}
-
-		defineClientServerTest("wss", f, configures)
+		ginkgo.It("wss", func() {
+			wssPort := f.AllocPort()
+			runClientServerTest(f, &generalTestConfigures{
+				clientPrefix: fmt.Sprintf(`
+					serverAddr = "127.0.0.1"
+					serverPort = %d
+					loginFailExit = false
+					transport.protocol = "wss"
+					log.level = "trace"
+				`, wssPort),
+				// Due to the fact that frps cannot directly accept wss connections, we use the https2http plugin of another frpc to terminate TLS.
+				client2: fmt.Sprintf(`
+					[[proxies]]
+					name = "wss2ws"
+					type = "tcp"
+					remotePort = %d
+					[proxies.plugin]
+					type = "https2http"
+					localAddr = "127.0.0.1:{{ .%s }}"
+				`, wssPort, consts.PortServerName),
+				testDelay: 10 * time.Second,
+			})
+		})
 	})
 
 	ginkgo.Describe("Authentication", func() {
@@ -173,6 +175,10 @@ var _ = ginkgo.Describe("[Feature: Client-Server]", func() {
 		defineClientServerTest("enable tls force, client without TLS", f, &generalTestConfigures{
 			server:      "transport.tls.force = true",
 			client:      "transport.tls.enable = false",
+			expectError: true,
+		})
+		defineClientServerTest("useSystemCa rejects the default self-signed server certificate", f, &generalTestConfigures{
+			client:      "transport.tls.useSystemCa = true",
 			expectError: true,
 		})
 	})
@@ -231,6 +237,56 @@ var _ = ginkgo.Describe("[Feature: Client-Server]", func() {
 						transport.tls.keyFile = "%s"
 						transport.tls.trustedCaFile = "%s"
 					`, tmp, clientCrtPath, clientKeyPath, caCrtPath),
+				})
+			})
+		}
+	})
+
+	ginkgo.Describe("TLS with preferred certificates", func() {
+		var serverConf, classicCAPath, mldsaCrtPath string
+		ginkgo.JustBeforeEach(func() {
+			generator := &cert.SelfSignedCertGenerator{}
+			classic, err := generator.Generate("example.com")
+			framework.ExpectNoError(err)
+			mldsaCert, mldsaKey, err := cert.GenerateMLDSA("example.com")
+			framework.ExpectNoError(err)
+
+			classicCAPath = f.WriteTempFile("ca.crt", string(classic.CACert))
+			mldsaCrtPath = f.WriteTempFile("mldsa.crt", string(mldsaCert))
+			serverConf = fmt.Sprintf(`
+				transport.tls.certFile = "%s"
+				transport.tls.keyFile = "%s"
+				transport.tls.preferredCerts = [{ certFile = "%s", keyFile = "%s" }]
+			`,
+				f.WriteTempFile("server.crt", string(classic.Cert)),
+				f.WriteTempFile("server.key", string(classic.Key)),
+				mldsaCrtPath,
+				f.WriteTempFile("mldsa.key", string(mldsaKey)))
+		})
+
+		for _, protocol := range []string{"tcp", "kcp", "quic", "websocket"} {
+			// The client trusts only one of the two certificates, so logging in
+			// proves which one frps has served.
+			ginkgo.It("ML-DSA certificate: "+protocol, func() {
+				runClientServerTest(f, &generalTestConfigures{
+					server: renderBindPortConfig(protocol) + serverConf,
+					client: fmt.Sprintf(`
+						transport.protocol = "%s"
+						transport.tls.serverName = "example.com"
+						transport.tls.trustedCaFile = "%s"
+					`, protocol, mldsaCrtPath),
+				})
+			})
+
+			// localhost is only in the classic certificate.
+			ginkgo.It("fallback certificate: "+protocol, func() {
+				runClientServerTest(f, &generalTestConfigures{
+					server: renderBindPortConfig(protocol) + serverConf,
+					client: fmt.Sprintf(`
+						transport.protocol = "%s"
+						transport.tls.serverName = "localhost"
+						transport.tls.trustedCaFile = "%s"
+					`, protocol, classicCAPath),
 				})
 			})
 		}

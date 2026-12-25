@@ -2,6 +2,7 @@ package cert
 
 import (
 	"crypto"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -84,6 +85,36 @@ func (cp *SelfSignedCertGenerator) Generate(commonName string) (*Artifacts, erro
 		CAKey:  EncodePrivateKeyPEM(signingKey),
 		CACert: EncodeCertPEM(signingCert),
 	}, nil
+}
+
+// GenerateMLDSA creates a self-signed ML-DSA-87 server certificate for dnsName.
+// The private key uses the seed-only PKCS#8 encoding.
+func GenerateMLDSA(dnsName string) (certPEM, keyPEM []byte, err error) {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create the private key: %v", err)
+	}
+	template := x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: dnsName},
+		DNSNames:              []string{dnsName},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, key.Public(), key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create the cert: %v", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to encode the private key: %v", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), nil
 }
 
 func (cp *SelfSignedCertGenerator) validCACert() (bool, *rsa.PrivateKey, *x509.Certificate) {

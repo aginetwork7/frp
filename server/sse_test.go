@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,8 +57,7 @@ func TestServeSSEOutlivesServerTimeoutsAndEndsCleanly(t *testing.T) {
 	const lifetime = 1500 * time.Millisecond
 	cfg := sseConfig{heartbeatInterval: 100 * time.Millisecond, maxConnLifetime: lifetime, writeTimeout: time.Second}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	ss := newSSEServer()
 	defer ss.Close()
 	go sseHeartbeat(ctx, ss, cfg.heartbeatInterval)
@@ -96,7 +96,7 @@ func TestSSEServerDoesNotReplayHistory(t *testing.T) {
 	defer ss.Close()
 	url := startSSETestServer(t, ss, cfg, time.Minute)
 
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		ss.Publish(sseName, &sse.Event{Data: []byte("old")})
 	}
 
@@ -170,7 +170,7 @@ func TestSSEStalledClientDoesNotBlockOthers(t *testing.T) {
 	published := make(chan struct{})
 	go func() {
 		defer close(published)
-		for i := 0; i < 200; i++ {
+		for range 200 {
 			ss.Publish(sseName, &sse.Event{Data: data})
 		}
 		ss.Publish(sseName, &sse.Event{Data: []byte("marker")})
@@ -257,8 +257,7 @@ func TestServiceSSEHeartbeatStopsOnClose(t *testing.T) {
 	go svr.Run(context.Background())
 
 	url := startSSETestServer(t, svr.ss, defaultSSEConfig(), time.Minute)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	require.NoError(err)
 	resp, err := http.DefaultClient.Do(req)
@@ -285,14 +284,77 @@ func TestServiceSSEHeartbeatStopsOnClose(t *testing.T) {
 	require.True(waitPing(3*time.Second), "no heartbeat while running")
 
 	require.NoError(svr.Close())
-	// Drain pings that were already in flight.
-	time.Sleep(5 * interval)
-	for drained := false; !drained; {
+	require.Error(svr.ctx.Err(), "the heartbeat's context must be canceled")
+	// Close also closes the stream, so the response ends.
+	timeout := time.After(3 * time.Second)
+	for {
 		select {
-		case <-lines:
-		default:
-			drained = true
+		case _, ok := <-lines:
+			if !ok {
+				return
+			}
+		case <-timeout:
+			require.Fail("stream still open after close")
 		}
 	}
-	require.False(waitPing(10*interval), "heartbeat still running after close")
+}
+
+// Publishers may still run while the service closes the stream. They must
+// neither block nor panic.
+func TestServiceCloseEndsSSEStream(t *testing.T) {
+	require := require.New(t)
+	svr := newControlTestService(t)
+	svr.ss = newSSEServer()
+	url := startSSETestServer(t, svr.ss, defaultSSEConfig(), time.Minute)
+	resp, err := http.Get(url)
+	require.NoError(err)
+	defer resp.Body.Close()
+	lines, _ := readSSELines(resp)
+
+	stop := make(chan struct{})
+	var publishers sync.WaitGroup
+	for range 4 {
+		publishers.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					svr.ss.Publish(sseName, &sse.Event{Data: []byte("x")})
+				}
+			}
+		})
+	}
+
+	// The publishers are running once an event has arrived.
+	timeout := time.After(5 * time.Second)
+	select {
+	case _, ok := <-lines:
+		require.True(ok)
+	case <-timeout:
+		require.Fail("no event received")
+	}
+
+	require.NoError(svr.Close())
+	require.False(svr.ss.StreamExists(sseName))
+
+	for open := true; open; {
+		select {
+		case _, open = <-lines:
+		case <-timeout:
+			require.Fail("stream still open after close")
+		}
+	}
+
+	close(stop)
+	done := make(chan struct{})
+	go func() {
+		publishers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-timeout:
+		require.Fail("publish blocked after close")
+	}
 }
