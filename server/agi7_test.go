@@ -143,6 +143,24 @@ func TestRecordProxyTraffic(t *testing.T) {
 	require.False(t, ok)
 }
 
+// The counter is a daily one: its reset at midnight is not traffic.
+func TestProxyTrafficDailyReset(t *testing.T) {
+	r := newProxyTraffic().Set(100)
+	r.lastTrafficTime.Store(1)
+
+	r.Set(0)
+	require.Equal(t, int64(1), r.lastTrafficTime.Load(), "a reset is not traffic")
+
+	r.Set(10)
+	require.InDelta(t, time.Now().Unix(), r.lastTrafficTime.Load(), 2, "traffic after a reset")
+
+	// Reset and new traffic between two samples.
+	r.Set(100)
+	r.lastTrafficTime.Store(1)
+	r.Set(5)
+	require.InDelta(t, time.Now().Unix(), r.lastTrafficTime.Load(), 2, "reset and traffic in one interval")
+}
+
 func TestPublishProxyStatus(t *testing.T) {
 	setFakeCollector(t, "untracked", "online", "offline")
 	svr := newControlTestService(t)

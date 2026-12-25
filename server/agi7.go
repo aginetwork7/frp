@@ -237,9 +237,10 @@ func newProxyTraffic() *proxyTraffic {
 	return r
 }
 
-// Set moves lastTrafficTime to now only if the traffic counter has changed.
+// Set moves lastTrafficTime to now only if the traffic counter has changed. The
+// counter is a daily one, so a change to 0 is its reset at midnight, not traffic.
 func (r *proxyTraffic) Set(d int64) *proxyTraffic {
-	if r.lastTraffic.Swap(d) == d {
+	if r.lastTraffic.Swap(d) == d || d == 0 {
 		return r
 	}
 
@@ -252,8 +253,9 @@ type ProxyPublishInfo struct {
 	Name string `json:"name"`
 
 	// LastTrafficTime is when frps last saw the proxy's outbound traffic counter
-	// change, in unix seconds. It is sampled every proxyTrafficCheckInterval and
-	// starts at the time the proxy was first seen, even without any traffic.
+	// change, other than by its daily reset, in unix seconds. It is sampled every
+	// proxyTrafficCheckInterval and starts at the time the proxy was first seen,
+	// even without any traffic.
 	LastTrafficTime int64 `json:"last_traffic_time"`
 	// Time is when this event was published, in unix seconds.
 	Time int64 `json:"time"`
